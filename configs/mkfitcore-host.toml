@@ -22,7 +22,7 @@ strip_calls = ["dprint", "dprint_np", "dprintf", "dprintf_np", "dcall"]
 # `mkfit::X` written as `X`, so that a declaration in the target namespace can shadow it
 unqualify = ["mkfit"]
 # source namespaces and where they go under target_namespace
-namespace_map = { "mkfit" = "", "mkfit::mini_propagators" = "mini_propagators" }
+namespace_map = { "mkfit" = "", "mkfit::mini_propagators" = "mini_propagators", "mkfit::plane" = "plane" }
 drop_using_namespace = ["mkfit"]
 # the source files' own `#include <...>` (vdt): kept on the host; a device build supplies its own
 keep_angle_includes = true
@@ -54,6 +54,12 @@ src = "RecoTracker/MkFitCore/src/PropagationMPlex.h"
 out = "PropagationMPlex.h"
 
 [[file]]
+# the steps of a propagation to a plane and of the Kalman operation on it (trackreco/cmssw#190 and later)
+src = "RecoTracker/MkFitCore/src/PlaneSteps.h"
+out = "PlaneSteps.h"
+optional = true
+
+[[file]]
 src = "RecoTracker/MkFitCore/src/PropagationMPlexCommon.cc"
 out = "PropagationMPlexCommon.h"
 includes = ["PropagationMPlex.h"]
@@ -71,7 +77,7 @@ includes = ["PropagationMPlex.h"]
 [[file]]
 src = "RecoTracker/MkFitCore/src/PropagationMPlexPlane.cc"
 out = "PropagationMPlexPlane.h"
-includes = ["PropagationMPlex.h"]
+includes = ["PropagationMPlex.h", "PlaneSteps.h"]
 
 [[file]]
 src = "RecoTracker/MkFitCore/src/KalmanUtilsMPlex.h"
@@ -81,7 +87,7 @@ includes = ["PropagationMPlex.h"]
 [[file]]
 src = "RecoTracker/MkFitCore/src/KalmanUtilsMPlex.cc"
 out = "KalmanUtilsMPlexImpl.h"
-includes = ["KalmanUtilsMPlex.h"]
+includes = ["KalmanUtilsMPlex.h", "PlaneSteps.h"]
 splice = ["KalmanUtilsMPlex.icc"]
 
 [[file]]

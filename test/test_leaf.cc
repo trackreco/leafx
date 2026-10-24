@@ -18,6 +18,12 @@
 
 #include "leafx_all.h"  // generated: mkfit::portable, templated on N
 
+// Trees with the plane steps (trackreco/cmssw#190 and later): propagateHelixToPlaneMPlex has no sPerp argument,
+// and kalmanOperationPlaneLocal no det V and acceptance-chi2 outputs (v2p2 takes them from the steps).
+#if __has_include("RecoTracker/MkFitCore/src/PlaneSteps.h")
+#define LEAFX_TEST_PLANE_STEPS 1
+#endif
+
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -264,7 +270,11 @@ const char* fn_name[F_Count] = {"propagateHelixToRMPlex",
                                 "kalmanUpdatePlane",
                                 "kalmanPropagateAndUpdateAndChi2Plane",
                                 "kalmanPropagateAndComputeChi2Plane",
+#ifdef LEAFX_TEST_PLANE_STEPS
+                                "kalmanOperationPlaneLocal",
+#else
                                 "kalmanOperationPlaneLocal (+detV, chi2Acc)",
+#endif
                                 "mini_propagators: propagate_to_r",
                                 "mini_propagators: propagate_to_z",
                                 "mini_propagators: Hermite3D, two-point, t = 0.5",
@@ -323,7 +333,11 @@ void run(Fn f, const In<N>& in, Out<N>& o, int np, const PropagationFlags& pf) {
       CALL(propagateHelixToZMPlex, in.err, in.par, in.chg, in.rad, o.err, o.par, o.fail, np, pf);
       break;
     case F_Plane:
+#ifdef LEAFX_TEST_PLANE_STEPS
+      CALL(propagateHelixToPlaneMPlex, in.err, in.par, in.chg, in.pnt, in.nrm, o.err, o.par, o.fail, np, pf);
+#else
       CALL(propagateHelixToPlaneMPlex, in.err, in.par, in.chg, in.pnt, in.nrm, nullptr, o.err, o.par, o.fail, np, pf);
+#endif
       break;
     case F_Line:
       CALL(propagateLineToRMPlex, in.err, in.par, in.mserr, in.mspar, o.err, o.par, np);
@@ -352,8 +366,13 @@ void run(Fn f, const In<N>& in, Out<N>& o, int np, const PropagationFlags& pf) {
            o.chi2, o.par, o.fail, np, pf, true);
       break;
     case F_KOpPlaneLocal:
+#ifdef LEAFX_TEST_PLANE_STEPS
+      CALL(kalmanOperationPlaneLocal, kfo, in.err, in.par, in.chg, in.mserr, in.mspar, in.nrm, in.dir, in.pnt, o.err,
+           o.par, o.chi2, np, nullptr, nullptr, true);
+#else
       CALL(kalmanOperationPlaneLocal, kfo, in.err, in.par, in.chg, in.mserr, in.mspar, in.nrm, in.dir, in.pnt, o.err,
            o.par, o.chi2, np, nullptr, nullptr, true, &o.x1, &o.x2, 4.0f);
+#endif
       break;
     case F_MiniR:
     case F_MiniZ:

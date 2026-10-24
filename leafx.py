@@ -208,6 +208,33 @@ class Item:
         return f"Item({self.kind}, {getattr(self, 'name', '')})"
 
 
+def flatten_namespaces(items):
+    """Splits a named namespace block that contains named namespace blocks into top-level blocks with
+    qualified names: `namespace a { X namespace b { Y } Z }` becomes `a { X }`, `a::b { Y }`, `a { Z }`.
+    Each piece keeps the token span of its contents, so the output stays in source order."""
+    out = []
+    for it in items:
+        if it.kind != "ns" or it.name is None or not any(c.kind == "ns" for c in it.children):
+            out.append(it)
+            continue
+        run, run_open = [], it.open
+        for c in it.children:
+            if c.kind == "ns" and c.name is not None:
+                if run:
+                    out.append(Item("ns", name=it.name, start=it.start, open=run_open, close=c.start,
+                                    end=c.start, children=run))
+                for f in flatten_namespaces([Item("ns", name=f"{it.name}::{c.name}", start=c.start, open=c.open,
+                                                  close=c.close, end=c.end, children=c.children)]):
+                    out.append(f)
+                run, run_open = [], c.end - 1
+            else:
+                run.append(c)
+        if run:
+            out.append(Item("ns", name=it.name, start=it.start, open=run_open, close=it.close, end=it.end,
+                            children=run))
+    return out
+
+
 class Parser:
     def __init__(self, toks):
         self.t = toks
@@ -477,7 +504,7 @@ class FileXform:
         self.text = "\n".join(lines)
         self.toks = tokenize(self.text)
         self.p = Parser(self.toks)
-        self.items = self.p.parse(0, len(self.toks), "file")
+        self.items = flatten_namespaces(self.p.parse(0, len(self.toks), "file"))
         self.detail_ns = f"detail_{self.stem}"
         self.kernels = set()
         self.detail_names = set()
@@ -778,6 +805,19 @@ class FileXform:
             if it.kind == "other":
                 words = [self.toks[k].text for k in self.p.sig(it.start, it.end)]
                 if words[:2] == ["using", "namespace"] and words[2] in self.drop_usings:
+                    continue
+                if words[:2] == ["using", "namespace"] and words[-1] == ";":
+                    # a using-directive for a mapped namespace, e.g. `using namespace plane;` in mkfit,
+                    # is kept, pointing at its target
+                    name = "".join(words[2:-1])
+                    nsmap = self.cfg.get("namespace_map", {"mkfit": ""})
+                    for cand in (name, f"mkfit::{name}"):
+                        if cand in nsmap and nsmap[cand]:
+                            tgt = self.cfg.get("target_namespace", "mkfit::portable") + "::" + nsmap[cand]
+                            out.append(f"// leafx: {self.src_rel}:{self.line(it.start)}\nusing namespace {tgt};\n")
+                            break
+                    else:
+                        self.report.note(self.src_rel, self.line(it.start), f"dropped: {' '.join(words)[:80]}")
                     continue
                 if len(words) == 3 and words[0] in ("class", "struct") and words[1] in self.registry["members"]:
                     tmpl = f"template <int {self.lane}>\n" if words[1] in self.registry["templated"] else ""
@@ -1328,6 +1368,16 @@ def main():
             sys.exit("leafx: no source tree: give --source-root, set LEAFX_SOURCE_ROOT, or set source_root in the config")
         root = os.path.join(os.path.dirname(os.path.abspath(args.config)), cfg["source_root"])
     cfg["source_root"] = os.path.abspath(root)
+    # [[file]] entries with `optional = true` are dropped when the source tree lacks them (a header that exists
+    # in some MkFitCore versions only), and so are the other entries' includes of their output
+    dropped = {f["out"] for f in cfg["file"]
+               if f.get("optional") and not os.path.exists(os.path.join(cfg["source_root"], f["src"]))}
+    if dropped:
+        print(f"optional sources absent from the tree, skipped: {', '.join(sorted(dropped))}")
+    cfg["file"] = [f for f in cfg["file"] if f["out"] not in dropped]
+    for f in cfg["file"]:
+        if "includes" in f:
+            f["includes"] = [i for i in f["includes"] if i not in dropped]
     cfg["include_paths"] = [os.path.join(cfg["source_root"], p) for p in cfg.get("include_paths", ["."])] + \
         [os.path.abspath(p) for p in args.includes]
     for lcfg in cfg.get("library", []):

@@ -30,9 +30,26 @@ namespace mkfit::portable {
     // extern in MkFitCore (set by the geometry plugin); phase-2 sets it true
     constexpr bool usePtMultScat = true;
 
+#if __has_include("RecoTracker/MkFitCore/src/PlaneSteps.h")
+    // trackreco/cmssw#190 and later: the field constants are extern in MkFitCore, set at run time by
+    // MkFitGeometryESProducer, with two sets (track building, and the final fit's). Fixed here to Config.cc's
+    // defaults, which the standalone build uses; a device port must copy the values the host was set to.
+    constexpr float mag_c1 = 3.8114f, mag_b0 = -3.94991e-06f, mag_b1 = 7.53701e-06f, mag_a = 2.43878e-11f;
+    constexpr float mag_fit_c1 = 3.81036f, mag_fit_b0 = -2.03767e-06f, mag_fit_b1 = 7.34495e-06f,
+                    mag_fit_a = 3.01291e-07f;
+#endif
+
     MKFIT_HOST_DEVICE inline float bFieldFromZR(const float z, const float r) {
       return (mag_b0 * z * z + mag_b1 * z + mag_c1) * (mag_a * r * r + 1.f);
     }
+#if __has_include("RecoTracker/MkFitCore/src/PlaneSteps.h")
+    MKFIT_HOST_DEVICE inline float bFieldFromZRFit(const float z, const float r) {
+      return (mag_fit_b0 * z * z + mag_fit_b1 * z + mag_fit_c1) * (mag_fit_a * r * r + 1.f);
+    }
+    MKFIT_HOST_DEVICE inline float bFieldFromZR(const float z, const float r, const bool fit) {
+      return fit ? bFieldFromZRFit(z, r) : bFieldFromZR(z, r);
+    }
+#endif
   }  // namespace Config
 
   MKFIT_HOST_DEVICE inline float hipo(float x, float y) { return std::sqrt(x * x + y * y); }
@@ -73,6 +90,7 @@ namespace mkfit::portable {
     bool use_param_b_field = false;
     bool apply_material = false;
     bool copy_input_state_on_fail = false;
+    bool use_fit_b_field = false;  // trackreco/cmssw#190 and later: the final fit's field
     const TrackerInfo* tracker_info = nullptr;
   };
 

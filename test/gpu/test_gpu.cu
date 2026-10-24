@@ -6,6 +6,11 @@
 
 #include "leafx_all.h"
 
+// Trees with the plane steps (trackreco/cmssw#190 and later): see test_leaf.cc
+#if __has_include("RecoTracker/MkFitCore/src/PlaneSteps.h")
+#define LEAFX_TEST_PLANE_STEPS 1
+#endif
+
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -82,7 +87,11 @@ const char* fn_name[F_Count] = {"propagateHelixToRMPlex",
                                 "kalmanUpdatePlane",
                                 "kalmanPropagateAndUpdateAndChi2Plane",
                                 "kalmanPropagateAndComputeChi2Plane",
+#ifdef LEAFX_TEST_PLANE_STEPS
+                                "kalmanOperationPlaneLocal",
+#else
                                 "kalmanOperationPlaneLocal (+detV, chi2Acc)",
+#endif
                                 "mini_propagators: propagate_to_r",
                                 "mini_propagators: propagate_to_z",
                                 "mini_propagators: Hermite3D, two-point, t = 0.5",
@@ -105,7 +114,11 @@ MKFIT_HOST_DEVICE void run1(int f, const In1& in, Out1& o, const P::PropagationF
       P::propagateHelixToZMPlex<1>(in.err, in.par, in.chg, in.rad, o.err, o.par, o.fail, 1, pf);
       break;
     case F_Plane:
+#ifdef LEAFX_TEST_PLANE_STEPS
+      P::propagateHelixToPlaneMPlex<1>(in.err, in.par, in.chg, in.pnt, in.nrm, o.err, o.par, o.fail, 1, pf);
+#else
       P::propagateHelixToPlaneMPlex<1>(in.err, in.par, in.chg, in.pnt, in.nrm, nullptr, o.err, o.par, o.fail, 1, pf);
+#endif
       break;
     case F_Line:
       P::propagateLineToRMPlex<1>(in.err, in.par, in.mserr, in.mspar, o.err, o.par, 1);
@@ -134,8 +147,13 @@ MKFIT_HOST_DEVICE void run1(int f, const In1& in, Out1& o, const P::PropagationF
                                                o.chi2, o.par, o.fail, 1, pf, true);
       break;
     case F_KOpPlaneLocal:
+#ifdef LEAFX_TEST_PLANE_STEPS
+      P::kalmanOperationPlaneLocal<1>(kfo, in.err, in.par, in.chg, in.mserr, in.mspar, in.nrm, in.dir, in.pnt, o.err,
+                                      o.par, o.chi2, 1, nullptr, nullptr, true);
+#else
       P::kalmanOperationPlaneLocal<1>(kfo, in.err, in.par, in.chg, in.mserr, in.mspar, in.nrm, in.dir, in.pnt, o.err,
                                       o.par, o.chi2, 1, nullptr, nullptr, true, &o.x1, &o.x2, 4.0f);
+#endif
       break;
     case F_MiniR:
     case F_MiniZ:
