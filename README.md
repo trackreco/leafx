@@ -180,6 +180,23 @@ different code contexts: vectorised against scalar math functions, and reassocia
   these random inputs. The test does not restrict the angle between track and plane, and the worst
   cases are tracks that cross the plane at a grazing angle.
 
+**The same test on trackreco/cmssw #189 rebased on #190** (2026-10-26; `review/port-perf-190` at `0c2641c5f52`, on
+#190's `e6a98435710`; standalone builds with `-mavx`, the reference at `-O3 -ffp-contract=off`; 15,145 tracks,
+`NBATCH` 2000). #190 adds the plane steps (`PlaneSteps.h`, namespace `mkfit::plane`), which the configurations
+take as an optional source.
+- `strict`: **0 differing floats** in all 32 comparisons.
+- `ofast`: the propagation, the non-plane Kalman functions and the mini propagators differ exactly as on
+  `mkfinder-v2p2-perf` run the same day. The plane Kalman updates differ more at N = 8 (copy against
+  `libMkFitCore.so`): `kalmanPropagateAndUpdateAndChi2Plane` on 14,446 tracks, 12 above 1e-2 of sqrt(C_ii C_jj)
+  (on `mkfinder-v2p2-perf`: 802 tracks, none). `-Ofast` compiles #190's composed steps differently in the two
+  contexts; the arithmetic of the copy is exact (`strict`).
+- GPU, `--fmad=false`: bitwise identical in the same 9 of 16 functions as above; nvcc's host compilation is
+  bitwise identical to gcc's in all 16. `kalmanPropagateAndUpdateAndChi2Plane`: 40 tracks above 1e-2.
+- The per-hit `InitialState::propagate_to_plane` reports every track as failed in this test, on both trees: the
+  outputs are still compared, but the fail flag of the random inputs is not understood (not investigated).
+
+Logs: `mkfit-results/gpu-portable/2026-10-26/leafx-189-on-190/`.
+
 ### GPU: `test/gpu/run-gpu-test.sh`
 
 It generates the device copy, compiles `test_gpu.cu` with nvcc, and runs every function at N = 1, one
