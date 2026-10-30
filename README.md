@@ -192,10 +192,33 @@ take as an optional source.
   contexts; the arithmetic of the copy is exact (`strict`).
 - GPU, `--fmad=false`: bitwise identical in the same 9 of 16 functions as above; nvcc's host compilation is
   bitwise identical to gcc's in all 16. `kalmanPropagateAndUpdateAndChi2Plane`: 40 tracks above 1e-2.
-- The per-hit `InitialState::propagate_to_plane` reports every track as failed in this test, on both trees: the
-  outputs are still compared, but the fail flag of the random inputs is not understood (not investigated).
+- The per-hit `InitialState::propagate_to_plane` was reported as failed for every track. The cause was the test,
+  fixed 2026-10-30 (below).
 
 Logs: `mkfit-results/gpu-portable/2026-10-26/leafx-189-on-190/`.
+
+**The same test on trackreco/cmssw #194** (2026-10-30; branch `mkfinder-v2p2-final-1` at `7c9310afce7`, on #190's
+`e6a98435710`; black on Fedora 44, gcc 16.2.1, glibc 2.43; `MKFIT_BUILD` a gcc 16 standalone build whose leaf
+sources equal #194's; 15,145 tracks, `NBATCH` 2000). Against #189 rebased on #190 the generated copies differ in one
+place: #194 removes the standalone material diagnostics `Config::matScale`, `matElossVarScale` and
+`matScaleFwdPix` from `PropagationMPlexCommon.cc`. `--check` passes for both configurations.
+- `strict`: **0 differing floats** in all 32 comparisons.
+- `ofast` and `ofast-src`: as on 2026-10-26 within the change of compiler (gcc 15.2 to 16.2).
+  `kalmanPropagateAndUpdateAndChi2Plane` above 1e-2 of sqrt(C_ii C_jj): 13 tracks at N = 8 (12 before), 77 at
+  N = 1 (72 before).
+- GPU, `--fmad=false`: bitwise identical in the same 9 of 16 functions; with nvcc's default FMA, in none.
+  nvcc's host compilation (gcc 13.4, glibc 2.34) is bitwise identical to gcc 16's in 15 of 16 functions. The
+  per-hit plane propagation differs on 543 tracks, by up to 4e-4 in a parameter. The function's state comes from
+  `std::cos` and `std::sin`, and the host's glibc changed from 2.41 to 2.43; this is the likely cause, not
+  shown.
+- `test_leaf.cc` and `test_gpu.cu` negated the return value of the scalar `InitialState::propagate_to_plane`. The
+  scalar mini propagators return their fail flag, so true is a failure (`MkFinder.cc` reads it as `prop_fail`).
+  The per-hit plane propagation now fails for 0 tracks. The fix changes no compared float (measured on the GPU
+  test with the old line put back).
+- The tests no longer read the three removed `Config` diagnostics. The dump keeps their slots, written as 1,
+  which is what they were in every tree that had them, since the tests never set them.
+
+Logs: `mkfit-results/gpu-portable/2026-10-30/leafx-194/`.
 
 ### GPU: `test/gpu/run-gpu-test.sh`
 

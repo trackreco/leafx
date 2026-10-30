@@ -186,7 +186,7 @@ MKFIT_HOST_DEVICE void run1(int f, const In1& in, Out1& o, const P::PropagationF
       const P::SVector3 zdir{{in.nrm[0], in.nrm[1], in.nrm[2]}};
       MP::InitialState is(in.par, in.chg, 0);
       MP::State c;
-      o.fail[0] = !is.propagate_to_plane(MP::PA_Line, pos, zdir, c, true);
+      o.fail[0] = is.propagate_to_plane(MP::PA_Line, pos, zdir, c, true);  // returns the fail flag
       const float v[6] = {c.x, c.y, c.z, c.px, c.py, c.pz};
       for (int i = 0; i < 6; ++i)
         o.par(0, i, 0) = v[i];
@@ -264,7 +264,7 @@ int main(int argc, char* argv[]) {
     return 2;
   }
   // the prelude fixes these at compile time; they must be what the host test ran with
-  const float expect[4] = {float(P::Config::usePtMultScat), P::Config::matScale, P::Config::matElossVarScale, 1.f};
+  const float expect[4] = {float(P::Config::usePtMultScat), 1.f, 1.f, 1.f};
   for (int i = 0; i < 4; ++i)
     if (cfgv[i] != expect[i]) {
       fprintf(stderr, "Config mismatch, item %d: host test %g, device prelude %g\n", i, cfgv[i], expect[i]);

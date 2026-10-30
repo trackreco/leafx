@@ -401,7 +401,8 @@ void run(Fn f, const In<N>& in, Out<N>& o, int np, const PropagationFlags& pf) {
         const SVector3 pos(in.pnt(n, 0, 0), in.pnt(n, 1, 0), in.pnt(n, 2, 0));
         const SVector3 zdir(in.nrm(n, 0, 0), in.nrm(n, 1, 0), in.nrm(n, 2, 0));
         auto plane = [&](const auto& is, auto& c) {
-          o.fail[n] = !is.propagate_to_plane(MiniP<LIB, N>::line, pos, zdir, c, true);
+          // the scalar mini-propagators return their fail flag: true is a failure (as MkFinder.cc reads it)
+          o.fail[n] = is.propagate_to_plane(MiniP<LIB, N>::line, pos, zdir, c, true);
           const float v[6] = {c.x, c.y, c.z, c.px, c.py, c.pz};
           for (int i = 0; i < 6; ++i)
             o.par(n, i, 0) = v[i];
@@ -449,12 +450,9 @@ int main(int argc, char* argv[]) {
     // header: magic, number of functions; Config; the material map
     const int head[2] = {0x6c656166, F_Count};
     fwrite(head, sizeof(int), 2, dump);
-#ifdef MKFIT_STANDALONE
-    const float cfgv[4] = {float(Config::usePtMultScat), Config::matScale, Config::matElossVarScale,
-                           Config::matScaleFwdPix};
-#else
-    const float cfgv[4] = {float(Config::usePtMultScat), Config::matScale, Config::matElossVarScale, 1.f};
-#endif
+    // Items 1-3 were Config::matScale, matElossVarScale and matScaleFwdPix, material diagnostics that this test
+    // never set (1 in every tree that had them) and that trackreco/cmssw#194 removed. Kept as 1 for the format.
+    const float cfgv[4] = {float(Config::usePtMultScat), 1.f, 1.f, 1.f};
     fwrite(cfgv, sizeof(float), 4, dump);
     const int nz = ti.mat_nbins_z(), nr = ti.mat_nbins_r();
     const float fac[2] = {nz / ti.mat_range_z(), nr / ti.mat_range_r()};
