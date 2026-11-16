@@ -22,6 +22,7 @@
 // and kalmanOperationPlaneLocal no det V and acceptance-chi2 outputs (v2p2 takes them from the steps).
 #if __has_include("RecoTracker/MkFitCore/src/PlaneSteps.h")
 #define LEAFX_TEST_PLANE_STEPS 1
+#include "RecoTracker/MkFitCore/src/PlaneSteps.h"
 #endif
 
 #include <cmath>
@@ -250,7 +251,8 @@ enum Fn {
   F_KUpdEndcap,
   F_KChi2Endcap,
   F_KUpdPlane,
-  F_KPropUpdChi2Plane,
+  F_V2p2Solve,
+  F_V2p2Given,
   F_KPropChi2Plane,
   F_KOpPlaneLocal,
   F_MiniR,
@@ -268,7 +270,8 @@ const char* fn_name[F_Count] = {"propagateHelixToRMPlex",
                                 "kalmanUpdateEndcap",
                                 "kalmanComputeChi2Endcap",
                                 "kalmanUpdatePlane",
-                                "kalmanPropagateAndUpdateAndChi2Plane",
+                                "v2p2 Kalman step (KalmanOpArgs::do_kalman_stuff), plane solved",
+                                "v2p2 Kalman step (KalmanOpArgs::do_kalman_stuff), crossing given",
                                 "kalmanPropagateAndComputeChi2Plane",
 #ifdef LEAFX_TEST_PLANE_STEPS
                                 "kalmanOperationPlaneLocal",
@@ -317,13 +320,131 @@ void mini_out(const SP& sp, int ret, Out<N>& o) {
 }
 
 // LIB = true: MkFitCore's functions (N = NN only); false: the generated copy.
-template <bool LIB, int N>
-void run(Fn f, const In<N>& in, Out<N>& o, int np, const PropagationFlags& pf) {
 #define CALL(fn, ...)            \
   if constexpr (LIB)             \
     mkfit::fn(__VA_ARGS__);      \
   else                           \
     P::fn<N>(__VA_ARGS__)
+
+#ifdef LEAFX_TEST_PLANE_STEPS
+// The plane steps' structs: MkFitCore's (NN lanes) or the copy's class templates.
+template <bool LIB, int N>
+struct Steps;
+template <int N>
+struct Steps<true, N> {
+  using TrackRef = mkfit::plane::TrackRef;
+  using PlaneRef = mkfit::plane::PlaneRef;
+  using FieldAt = mkfit::plane::FieldAt;
+  using StartTrig = mkfit::plane::StartTrig;
+  using PathSolve = mkfit::plane::PathSolve;
+  using MaterialAt = mkfit::plane::MaterialAt;
+  using LocalPred = mkfit::plane::LocalPred;
+  using LocalMeas = mkfit::plane::LocalMeas;
+  using Residual = mkfit::plane::Residual;
+  using LocalUpd = mkfit::plane::LocalUpd;
+};
+template <int N>
+struct Steps<false, N> {
+  using TrackRef = P::plane::TrackRef<N>;
+  using PlaneRef = P::plane::PlaneRef<N>;
+  using FieldAt = P::plane::FieldAt<N>;
+  using StartTrig = P::plane::StartTrig<N>;
+  using PathSolve = P::plane::PathSolve<N>;
+  using MaterialAt = P::plane::MaterialAt<N>;
+  using LocalPred = P::plane::LocalPred<N>;
+  using LocalMeas = P::plane::LocalMeas<N>;
+  using Residual = P::plane::Residual<N>;
+  using LocalUpd = P::plane::LocalUpd<N>;
+};
+#define STEP(fn, ...)                \
+  if constexpr (LIB)                 \
+    mkfit::plane::fn(__VA_ARGS__);   \
+  else                               \
+    P::plane::fn(__VA_ARGS__)
+#endif
+
+// v2p2's propagation to the module plane and Kalman update, as KalmanOpArgs::do_kalman_stuff()
+// (MkFinderV2p2Structures.cc) makes it: from the plane steps where the tree has them, else from
+// propagateHelixToPlaneMPlex and kalmanOperationPlaneLocal. solve: the path to the plane is solved for, as
+// for the later hits of a layer. Otherwise the crossing is given and only the covariance is transported;
+// v2p2 takes the crossing from the search, the test the solved one. The update evaluates the local frame
+// in the uniform field, as v2p2's does. Outputs: the updated state, chi2, x1 the acceptance chi2 with the
+// track's sigma scaled by 2, x2 det V.
+template <bool LIB, int N>
+void v2p2_kalman(bool solve, const In<N>& in, Out<N>& o, int np, const PropagationFlags& pf) {
+  constexpr float acc_scale2 = 4.f;
+  P::MPlexLS<N> propErr;
+  P::MPlexLV<N> propPar;
+  o.chg = in.chg;
+#ifdef LEAFX_TEST_PLANE_STEPS
+  using S = Steps<LIB, N>;
+  const typename S::TrackRef tr{in.par, in.chg, np};
+  const typename S::PlaneRef pl{in.pnt, in.nrm};
+  typename S::FieldAt f;
+  STEP(field_at_start, tr, pf, f);
+  typename S::StartTrig t;
+  STEP(start_trig, tr, t);
+  P::MPlexQF<N> s;
+  {
+    typename S::PathSolve p;
+    STEP(path_solve, tr, t, pl, f, p);
+    s = p.s;
+    STEP(drift, tr, t, f, s, propPar);
+  }
+  if (!solve) {
+    P::MPlexQF<N> sPerp;
+    for (int n = 0; n < N; ++n)
+      sPerp.fArray[n] = s.fArray[n] * t.sinT.fArray[n];
+    STEP(path_from_perp, tr, t, sPerp, s);
+  }
+  P::MPlexLL<N> J;
+  J.setVal(0.f);
+  STEP(jacobian, tr, t, propPar, f, s, J);
+  STEP(transport_cov, J, in.err, propErr);
+  if (pf.apply_material) {
+    typename S::MaterialAt m;
+    STEP(material_grid, *pf.tracker_info, propPar, nullptr, np, m);
+    STEP(eloss_sign_from_path, s, nullptr, np, m);
+    STEP(apply_material, m, in.nrm, propErr, propPar, np);
+  }
+  o.fail.setVal(0);
+  STEP(finish, tr, in.err, o.fail, propPar, propErr);
+  const typename S::TrackRef pred{propPar, o.chg, np};
+  P::MPlexQF<N> bFld;
+  STEP(local_field, pred, false, bFld);
+  typename S::LocalPred L;
+  STEP(to_local, pred, propErr, pl, in.dir, bFld, L);
+  typename S::LocalMeas M;
+  STEP(measurement, L, in.mspar, in.mserr, in.pnt, M);
+  typename S::Residual R;
+  STEP(residual, L, M, R);
+  STEP(chi2, R, o.chi2);
+  o.x2 = R.det;
+  STEP(chi2_scaled, L, M, R, acc_scale2, o.x1);
+  typename S::LocalUpd U;
+  STEP(update, L, R, U);
+  STEP(to_global, U, L, pl, o.chg, bFld, o.par, o.err);
+#else
+  if (solve) {
+    CALL(propagateHelixToPlaneMPlex, in.err, in.par, in.chg, in.pnt, in.nrm, nullptr, propErr, propPar, o.fail, np, pf);
+  } else {
+    // the crossing into propPar, and its transverse path length
+    P::MPlexQF<N> pathL, sPerp;
+    P::MPlexLL<N> J;
+    CALL(helixAtPlane, in.par, in.chg, in.pnt, in.nrm, nullptr, pathL, propPar, J, o.fail, np, pf);
+    for (int n = 0; n < N; ++n)
+      sPerp.fArray[n] = pathL.fArray[n] * std::sin(in.par(n, 5, 0));
+    CALL(propagateHelixToPlaneMPlex, in.err, in.par, in.chg, in.pnt, in.nrm, &sPerp, propErr, propPar, o.fail, np, pf);
+  }
+  CALL(kalmanOperationPlaneLocal, KFO_Calculate_Chi2 | KFO_Update_Params | KFO_Local_Cov, propErr, propPar, o.chg,
+       in.mserr, in.mspar, in.nrm, in.dir, in.pnt, o.err, o.par, o.chi2, np, nullptr, nullptr, false, &o.x2, &o.x1,
+       acc_scale2);
+#endif
+  CALL(kalmanCheckChargeFlip, o.par, o.chg, np);
+}
+
+template <bool LIB, int N>
+void run(Fn f, const In<N>& in, Out<N>& o, int np, const PropagationFlags& pf) {
   const int kfo = KFO_Update_Params | KFO_Calculate_Chi2 | KFO_Local_Cov;
   switch (f) {
     case F_R:
@@ -357,9 +478,9 @@ void run(Fn f, const In<N>& in, Out<N>& o, int np, const PropagationFlags& pf) {
     case F_KUpdPlane:
       CALL(kalmanUpdatePlane, in.err, in.par, in.chg, in.mserr, in.mspar, in.nrm, in.dir, in.pnt, o.err, o.par, np);
       break;
-    case F_KPropUpdChi2Plane:
-      CALL(kalmanPropagateAndUpdateAndChi2Plane, in.err, in.par, o.chg, in.mserr, in.mspar, in.nrm, in.dir, in.pnt,
-           o.err, o.par, o.fail, o.chi2, np, pf, true);
+    case F_V2p2Solve:
+    case F_V2p2Given:
+      v2p2_kalman<LIB, N>(f == F_V2p2Solve, in, o, np, pf);
       break;
     case F_KPropChi2Plane:
       CALL(kalmanPropagateAndComputeChi2Plane, in.err, in.par, in.chg, in.mserr, in.mspar, in.nrm, in.dir, in.pnt,
@@ -422,8 +543,11 @@ void run(Fn f, const In<N>& in, Out<N>& o, int np, const PropagationFlags& pf) {
     default:
       break;
   }
-#undef CALL
 }
+#undef CALL
+#ifdef LEAFX_TEST_PLANE_STEPS
+#undef STEP
+#endif
 
 int main(int argc, char* argv[]) {
   const std::string geom = argc > 1 ? argv[1] : "CMS-phase2.bin";

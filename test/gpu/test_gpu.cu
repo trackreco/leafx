@@ -67,7 +67,8 @@ enum Fn {
   F_KUpdEndcap,
   F_KChi2Endcap,
   F_KUpdPlane,
-  F_KPropUpdChi2Plane,
+  F_V2p2Solve,
+  F_V2p2Given,
   F_KPropChi2Plane,
   F_KOpPlaneLocal,
   F_MiniR,
@@ -85,7 +86,8 @@ const char* fn_name[F_Count] = {"propagateHelixToRMPlex",
                                 "kalmanUpdateEndcap",
                                 "kalmanComputeChi2Endcap",
                                 "kalmanUpdatePlane",
-                                "kalmanPropagateAndUpdateAndChi2Plane",
+                                "v2p2 Kalman step (KalmanOpArgs::do_kalman_stuff), plane solved",
+                                "v2p2 Kalman step (KalmanOpArgs::do_kalman_stuff), crossing given",
                                 "kalmanPropagateAndComputeChi2Plane",
 #ifdef LEAFX_TEST_PLANE_STEPS
                                 "kalmanOperationPlaneLocal",
@@ -96,6 +98,74 @@ const char* fn_name[F_Count] = {"propagateHelixToRMPlex",
                                 "mini_propagators: propagate_to_z",
                                 "mini_propagators: Hermite3D, two-point, t = 0.5",
                                 "mini_propagators: InitialState::propagate_to_plane (per hit)"};
+
+// v2p2's Kalman step, as test_leaf.cc's v2p2_kalman() for the copy at N = 1.
+MKFIT_HOST_DEVICE void v2p2_kalman1(bool solve, const In1& in, Out1& o, const P::PropagationFlags& pf) {
+  constexpr float acc_scale2 = 4.f;
+  P::MPlexLS<1> propErr;
+  P::MPlexLV<1> propPar;
+#ifdef LEAFX_TEST_PLANE_STEPS
+  namespace S = P::plane;
+  const S::TrackRef<1> tr{in.par, in.chg, 1};
+  const S::PlaneRef<1> pl{in.pnt, in.nrm};
+  S::FieldAt<1> f;
+  S::field_at_start(tr, pf, f);
+  S::StartTrig<1> t;
+  S::start_trig(tr, t);
+  P::MPlexQF<1> s;
+  {
+    S::PathSolve<1> p;
+    S::path_solve(tr, t, pl, f, p);
+    s = p.s;
+    S::drift(tr, t, f, s, propPar);
+  }
+  if (!solve) {
+    P::MPlexQF<1> sPerp;
+    sPerp.fArray[0] = s.fArray[0] * t.sinT.fArray[0];
+    S::path_from_perp(tr, t, sPerp, s);
+  }
+  P::MPlexLL<1> J;
+  J.setVal(0.f);
+  S::jacobian(tr, t, propPar, f, s, J);
+  S::transport_cov(J, in.err, propErr);
+  if (pf.apply_material) {
+    S::MaterialAt<1> m;
+    S::material_grid(*pf.tracker_info, propPar, nullptr, 1, m);
+    S::eloss_sign_from_path(s, nullptr, 1, m);
+    S::apply_material(m, in.nrm, propErr, propPar, 1);
+  }
+  S::finish(tr, in.err, o.fail, propPar, propErr);
+  const S::TrackRef<1> pred{propPar, o.chg, 1};
+  P::MPlexQF<1> bFld;
+  S::local_field(pred, false, bFld);
+  S::LocalPred<1> L;
+  S::to_local(pred, propErr, pl, in.dir, bFld, L);
+  S::LocalMeas<1> M;
+  S::measurement(L, in.mspar, in.mserr, in.pnt, M);
+  S::Residual<1> R;
+  S::residual(L, M, R);
+  S::chi2(R, o.chi2);
+  o.x2 = R.det;
+  S::chi2_scaled(L, M, R, acc_scale2, o.x1);
+  S::LocalUpd<1> U;
+  S::update(L, R, U);
+  S::to_global(U, L, pl, o.chg, bFld, o.par, o.err);
+#else
+  if (solve) {
+    P::propagateHelixToPlaneMPlex<1>(in.err, in.par, in.chg, in.pnt, in.nrm, nullptr, propErr, propPar, o.fail, 1, pf);
+  } else {
+    P::MPlexQF<1> pathL, sPerp;
+    P::MPlexLL<1> J;
+    P::helixAtPlane<1>(in.par, in.chg, in.pnt, in.nrm, nullptr, pathL, propPar, J, o.fail, 1, pf);
+    sPerp.fArray[0] = pathL.fArray[0] * std::sin(in.par.fArray[5]);
+    P::propagateHelixToPlaneMPlex<1>(in.err, in.par, in.chg, in.pnt, in.nrm, &sPerp, propErr, propPar, o.fail, 1, pf);
+  }
+  P::kalmanOperationPlaneLocal<1>(P::KFO_Calculate_Chi2 | P::KFO_Update_Params | P::KFO_Local_Cov, propErr, propPar,
+                                  o.chg, in.mserr, in.mspar, in.nrm, in.dir, in.pnt, o.err, o.par, o.chi2, 1, nullptr,
+                                  nullptr, false, &o.x2, &o.x1, acc_scale2);
+#endif
+  P::kalmanCheckChargeFlip<1>(o.par, o.chg, 1);
+}
 
 MKFIT_HOST_DEVICE void run1(int f, const In1& in, Out1& o, const P::PropagationFlags& pf) {
   const int kfo = P::KFO_Update_Params | P::KFO_Calculate_Chi2 | P::KFO_Local_Cov;
@@ -138,9 +208,9 @@ MKFIT_HOST_DEVICE void run1(int f, const In1& in, Out1& o, const P::PropagationF
     case F_KUpdPlane:
       P::kalmanUpdatePlane<1>(in.err, in.par, in.chg, in.mserr, in.mspar, in.nrm, in.dir, in.pnt, o.err, o.par, 1);
       break;
-    case F_KPropUpdChi2Plane:
-      P::kalmanPropagateAndUpdateAndChi2Plane<1>(in.err, in.par, o.chg, in.mserr, in.mspar, in.nrm, in.dir, in.pnt,
-                                                 o.err, o.par, o.fail, o.chi2, 1, pf, true);
+    case F_V2p2Solve:
+    case F_V2p2Given:
+      v2p2_kalman1(f == F_V2p2Solve, in, o, pf);
       break;
     case F_KPropChi2Plane:
       P::kalmanPropagateAndComputeChi2Plane<1>(in.err, in.par, in.chg, in.mserr, in.mspar, in.nrm, in.dir, in.pnt,

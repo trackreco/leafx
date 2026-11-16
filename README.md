@@ -153,12 +153,14 @@ It takes these from the environment:
 - `MODE`;
 - `DUMP`: writes inputs and outputs for the GPU test.
 
-`test/test_leaf.cc` runs 16 functions on 7,574 random tracks each (1000 batches of 8, every 7th batch
+`test/test_leaf.cc` runs 17 functions on 7,574 random tracks each (1000 batches of 8, every 7th batch
 partial), with the parametrised field and the phase-2 material map (D121):
 - `propagateHelixToRMPlex`, `ToZMPlex`, `ToPlaneMPlex`, `propagateLineToRMPlex`;
 - `kalmanUpdate`, `kalmanComputeChi2`, their endcap versions, `kalmanUpdatePlane`,
-  `kalmanPropagateAndUpdateAndChi2Plane`, `kalmanPropagateAndComputeChi2Plane`,
-  `kalmanOperationPlaneLocal` (with its optional outputs);
+  `kalmanPropagateAndComputeChi2Plane`, `kalmanOperationPlaneLocal` (with its optional outputs);
+- v2p2's propagation to the module plane and Kalman update, composed as `KalmanOpArgs::do_kalman_stuff()`
+  composes it, with the plane solved and with the crossing given: from the plane steps on trees that have them
+  (trackreco/cmssw#190 and later), else from `propagateHelixToPlaneMPlex` and `kalmanOperationPlaneLocal`;
 - `mini_propagators`: `propagate_to_r`, `propagate_to_z`, a two-point `Hermite3D`, and the per-hit
   `InitialState::propagate_to_plane`.
 
@@ -219,6 +221,20 @@ place: #194 removes the standalone material diagnostics `Config::matScale`, `mat
   which is what they were in every tree that had them, since the tests never set them.
 
 Logs: `mkfit-results/gpu-portable/2026-10-30/leafx-194/`.
+
+**The same test on trackreco/cmssw #197** (2026-11-14; `mkfinder-v2p2-final-2` at `4471af49f78`; gcc 16.2.1;
+`MKFIT_BUILD` a standalone build of mkFit-external `650ae87`, which builds for `-march=x86-64-v3`; 15,145 tracks,
+`NBATCH` 2000). #197 removes `kalmanPropagateAndUpdateAndChi2Plane`, which v2p2 does not call. In its place the
+test runs v2p2's Kalman step, on every tree.
+- `strict`: **0 differing floats** in all 34 comparisons (17 functions), on #197 and on `mkfinder-v2p2-perf`
+  (`-mavx`).
+- Strict mode did not exclude FMA before. At x86-64-v3, with gcc contracting `a*b+c`, the four plane Kalman
+  updates differed at N = 8. With the contraction off, 8 of 16 functions differed at N = 1: Matriplex's kernels
+  use FMA instructions at N = 8 and none at N = 1. Strict mode now passes `-ffp-contract=off -mno-fma`.
+- GPU, `--fmad=false` (CUDA 13.3 with gcc 14.3.1 in `cmssw-el9`): nvcc's host compilation is bitwise identical
+  to gcc 16's in all 17 functions.
+
+Logs: `mkfit-results/gpu-portable/2026-11-14/leafx-v2p2/`, `port-check/`.
 
 ### GPU: `test/gpu/run-gpu-test.sh`
 
