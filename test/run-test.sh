@@ -8,8 +8,10 @@
 #   GEOM         a phase-2 geometry file (default: $MKFIT_BUILD/CMS-phase2.bin)
 #   NBATCH       batches of NN tracks per function (default 2000)
 #   DUMP         write the dump for the GPU test (test/gpu/) to this file
-#   MODE         strict:    -O2 -fno-fast-math; the reference is MkFitCore's propagation sources compiled
-#                           into the test with the same flags, so any difference is the copy's.
+#   MODE         strict:    -O2 -fno-fast-math, no FMA (gcc contracts a*b+c differently in the copy, and
+#                           Matriplex's kernels use FMA at N = 8 but not at N = 1); the reference is
+#                           MkFitCore's propagation sources compiled into the test with the same flags, so
+#                           any difference is the copy's.
 #                ofast:     the build's own flags; the reference is libMkFitCore as built.
 #                ofast-src: the build's flags; the reference compiled from source into the test.
 #   MKFIT_DEFS, MKFIT_OPT  the build's -D flags and optimisation flags; by default from `make echo-aclic`.
@@ -34,7 +36,7 @@ if [ -z "$MKFIT_DEFS" -o -z "$MKFIT_OPT" ]; then
   MKFIT_OPT=${MKFIT_OPT:-$(echo "$ACLIC" | sed -n 's/^ACLIC_OPT=//p')}
 fi
 case $MODE in
-  strict) OPT=$(echo $MKFIT_OPT | sed 's/-Ofast/-O2 -fno-fast-math/') ;;
+  strict) OPT=$(echo $MKFIT_OPT | sed 's/-Ofast/-O2 -fno-fast-math -ffp-contract=off -mno-fma/') ;;
   ofast | ofast-src) OPT=$MKFIT_OPT ;;
   *) echo "unknown MODE $MODE"; exit 1 ;;
 esac

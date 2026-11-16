@@ -167,7 +167,7 @@ copy at N = 1, lane by lane.
 
 | MODE | reference | result (2026-10-13, trackreco/cmssw `mkfinder-v2p2-perf`, gcc 15, `-mavx`) |
 |---|---|---|
-| `strict`: the build's flags with `-Ofast` replaced by `-O2 -fno-fast-math` | MkFitCore's sources, compiled into the test | **0 differing floats**, in all 32 comparisons (16 functions × N = 8 and N = 1) |
+| `strict`: the build's flags with `-Ofast` replaced by `-O2 -fno-fast-math -ffp-contract=off -mno-fma` | MkFitCore's sources, compiled into the test | **0 differing floats**, in all 32 comparisons (16 functions × N = 8 and N = 1) |
 | `ofast`: the build's own flags | `libMkFitCore.so` | rounding-sized differences (below) |
 
 **The transformation is exact.** Under `-Ofast` the compiler optimises the same arithmetic differently in
