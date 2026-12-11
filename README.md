@@ -199,6 +199,25 @@ take as an optional source.
 
 Logs: `mkfit-results/gpu-portable/2026-10-26/leafx-189-on-190/`.
 
+**The same test on trackreco/cmssw `curv-v2p2`** (2026-12-11; `4bd6e691612`, on cms-sw#52637; gcc 16.2.1,
+`-march=x86-64-v3`; 15,145 tracks, `NBATCH` 2000). There MkFitCore keeps the track covariance in curvilinear
+coordinates: the plane propagation, the plane Kalman operations and v2p2's step take and give a 5x5 `MPlex5S`,
+the R and Z propagation and the CCS updates keep `MPlexLS`, and `kalmanUpdatePlane` is gone. `run-test.sh`
+recognises such a tree from `PlaneSteps.h` and builds the test with `LEAFX_TEST_CURV`: the plane functions then take
+a curvilinear covariance (the random CCS one taken into curvilinear coordinates) and their 5x5 output is compared
+too. The tree has no standalone build of its own: `CORE_SRC=1` compiles the MkFitCore sources the test needs from it.
+- `strict`: **0 differing floats** in all 32 comparisons (16 functions × N = 8 and N = 1).
+- Three changes to leafx.py were needed, none of which changes the copies of #197 and #52637 (host and device,
+  generated before and after: identical): an anonymous namespace inside `namespace mkfit` (the curvilinear line's
+  material template and sparse similarities) goes to the detail namespace as a file-scope one does; a namespace-scope
+  constant of the detail namespace is qualified where it is used as a value (a template argument); and a call with an
+  explicit template list to a function that gets the lane parameter in front of its own, `f<X>(...)`, becomes
+  `f<N, X>(...)`.
+- The device copy generates (0 errors); it was not compiled with nvcc, and the GPU test's dump has no curvilinear
+  covariance (`dump=` refuses such a tree). `ofast` was not run.
+
+Logs: `mkfit-results/gpu-portable/2026-12-11/curv/leafx-*.log`.
+
 **The same test on trackreco/cmssw #194** (2026-10-30; branch `mkfinder-v2p2-final-1` at `7c9310afce7`, on #190's
 `e6a98435710`; black on Fedora 44, gcc 16.2.1, glibc 2.43; `MKFIT_BUILD` a gcc 16 standalone build whose leaf
 sources equal #194's; 15,145 tracks, `NBATCH` 2000). Against #189 rebased on #190 the generated copies differ in one

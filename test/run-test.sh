@@ -16,6 +16,11 @@
 #                ofast-src: the build's flags; the reference compiled from source into the test.
 #   MKFIT_DEFS, MKFIT_OPT  the build's -D flags and optimisation flags; by default from `make echo-aclic`.
 #                The -D flags must be the build's: they change class layouts.
+#   CORE_SRC=1   compile the other MkFitCore sources the test needs (Config, TrackerInfo, Hit, Track, TrackState) from
+#                CMSSW_SRC in place of linking MKFIT_BUILD's libraries, for a tree without a standalone build of its
+#                own (MKFIT_BUILD then gives the flags and mkFit-external's headers only); MODE strict or ofast-src.
+# A tree whose plane steps keep the covariance in curvilinear coordinates (trackreco/cmssw curv-v2p2) is recognised
+# from PlaneSteps.h, and the test is built for it (LEAFX_TEST_CURV).
 set -e
 HERE=$(cd $(dirname $0)/.. && pwd)
 : ${CMSSW_SRC:?set CMSSW_SRC to the src/ tree}
@@ -48,6 +53,10 @@ CPPFLAGS="-I$GEN -I$CMSSW_SRC -I$MKFIT_BUILD/mkFit-external $MKFIT_DEFS"
 [ -n "$ROOTSYS" ] && CPPFLAGS="$CPPFLAGS -I$(root-config --incdir)"
 CXXFLAGS="$OPT -std=c++20 -pthread -Wall -Wno-unused-parameter -Wno-unused-local-typedefs -Wno-attributes -Wno-psabi -Wno-vla"
 
+CURV=""
+grep -q "transport_cov(const MPlex55" $CMSSW_SRC/RecoTracker/MkFitCore/src/PlaneSteps.h 2>/dev/null && CURV=-DLEAFX_TEST_CURV
+[ -n "$CORE_SRC" -a $MODE = ofast ] && { echo "CORE_SRC needs MODE strict or ofast-src"; exit 1; }
+
 REFSRC=""
 if [ $MODE != ofast ]; then
   for f in PropagationMPlex PropagationMPlexCommon PropagationMPlexEndcap PropagationMPlexPlane KalmanUtilsMPlex MiniPropagators; do
@@ -60,9 +69,15 @@ for l in MkFitCore MkFitCMS MkFitRootDataFormats; do
   [ -e $MKFIT_BUILD/lib$l.so ] && LIBS="$LIBS -l$l"
 done
 [ -n "$ROOTSYS" ] && LIBS="$LIBS $(root-config --libs) -lROOTDataFrame -lROOTEve"
+if [ -n "$CORE_SRC" ]; then
+  LIBS=""
+  for f in Config TrackerInfo Hit Track TrackState; do
+    REFSRC="$REFSRC $CMSSW_SRC/RecoTracker/MkFitCore/src/$f.cc"
+  done
+fi
 LIBS="$LIBS -ltbb"
 
 mkdir -p $BIN
-echo "MODE=$MODE OPT=$OPT"
-g++ $CPPFLAGS $CXXFLAGS -o $BIN/test_leaf_$MODE $HERE/test/test_leaf.cc $REFSRC $LIBS
+echo "MODE=$MODE OPT=$OPT${CURV:+ (the curvilinear covariance)}${CORE_SRC:+ (MkFitCore from source)}"
+g++ $CPPFLAGS $CXXFLAGS $CURV -o $BIN/test_leaf_$MODE $HERE/test/test_leaf.cc $REFSRC $LIBS
 $BIN/test_leaf_$MODE ${GEOM:-$MKFIT_BUILD/CMS-phase2.bin} ${NBATCH:-2000} $MODE ${DUMP:+dump=$DUMP}

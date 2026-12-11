@@ -211,7 +211,9 @@ class Item:
 def flatten_namespaces(items):
     """Splits a named namespace block that contains named namespace blocks into top-level blocks with
     qualified names: `namespace a { X namespace b { Y } Z }` becomes `a { X }`, `a::b { Y }`, `a { Z }`.
-    Each piece keeps the token span of its contents, so the output stays in source order."""
+    An anonymous namespace inside a named one becomes a top-level anonymous block, which goes to the
+    detail namespace as a file-scope one does: `namespace a { X namespace { Y } Z }` becomes `a { X }`,
+    `{ Y }`, `a { Z }`. Each piece keeps the token span of its contents, so the output stays in source order."""
     out = []
     for it in items:
         if it.kind != "ns" or it.name is None or not any(c.kind == "ns" for c in it.children):
@@ -219,7 +221,14 @@ def flatten_namespaces(items):
             continue
         run, run_open = [], it.open
         for c in it.children:
-            if c.kind == "ns" and c.name is not None:
+            if c.kind == "ns" and c.name is None:
+                if run:
+                    out.append(Item("ns", name=it.name, start=it.start, open=run_open, close=c.start,
+                                    end=c.start, children=run))
+                out.append(Item("ns", name=None, start=c.start, open=c.open, close=c.close, end=c.end,
+                                children=c.children))
+                run, run_open = [], c.end - 1
+            elif c.kind == "ns" and c.name is not None:
                 if run:
                     out.append(Item("ns", name=it.name, start=it.start, open=run_open, close=c.start,
                                     end=c.start, children=run))
@@ -508,8 +517,12 @@ class FileXform:
         self.detail_ns = f"detail_{self.stem}"
         self.kernels = set()
         self.detail_names = set()
+        self.detail_consts = set()  # the namespace-scope constants among detail_names, qualified where used as values
         self.local_globals = {}  # name -> Matriplex type: namespace-scope Matriplexes made function-local
         self.nondeducible = set()  # functions templated on N that callers must give <N> explicitly
+        # functions templated on N that have template parameters of their own: N goes first (head_fix), so a call
+        # with an explicit list in the source, f<X>(...), becomes f<N, X>(...)
+        self.lane_tmpl_funcs = set()
 
     # ---- helpers ----------------------------------------------------------
 
@@ -532,6 +545,17 @@ class FileXform:
                 self.detail_names.add(it.name)
             elif it.kind == "alias" and it.name:
                 self.detail_names.add(it.name)
+            elif it.kind == "other":
+                # a namespace-scope constant, e.g. `constexpr int kTable[5][5] = {...};`: its name is the identifier
+                # before the first `[`, `=`, `{` or `;`
+                sig = [self.toks[k].text for k in self.p.sig(it.start, it.end)]
+                if "constexpr" in sig:
+                    for n, w in enumerate(sig):
+                        if w in ("[", "=", "{", ";"):
+                            if n > 0 and re.match(r"[A-Za-z_]\w*$", sig[n - 1]):
+                                self.detail_names.add(sig[n - 1])
+                                self.detail_consts.add(sig[n - 1])
+                            break
 
     # ---- per-item rewriting ----------------------------------------------
 
@@ -626,6 +650,13 @@ class FileXform:
                 qual = f"{self.target}::{in_detail}::" if (in_detail is not None and t.text in self.detail_names) else ""
                 edits.append((t.start, t.end, f"{qual}{t.text}<{self.lane}>"))
                 continue
+            # a detail constant used as a value, e.g. a template argument `f<kTable>(...)`; not its own declarator,
+            # which follows its type's name, nor a member
+            if not qualified_before and in_detail is not None and t.text in self.detail_consts \
+                    and t.text not in local and (prev is None or prev.kind != "id" or prev.text == "return") \
+                    and (prev is None or prev.text not in (".", "->")):
+                edits.append((t.start, t.start, f"{self.target}::{in_detail}::"))
+                continue
             if qualified_before and prev.text in ("::",) and n >= 2 and T[sig[n - 2]].kind == "id":
                 self.report.dep(f"{T[sig[n - 2]].text}::{t.text}", self.src_rel, t.line)
             # calls into the generated API: qualify, which also switches ADL off
@@ -633,6 +664,8 @@ class FileXform:
             # non-template function and prefer it)
             if not qualified_before and nxt is not None and nxt.text in ("(", "<") and t.text not in local:
                 explicit = f"<{self.lane}>" if (t.text in self.nondeducible and nxt.text == "(" and templated) else ""
+                if nxt.text == "<" and templated and t.text in self.lane_tmpl_funcs:
+                    edits.append((nxt.end, nxt.end, f"{self.lane}, "))
                 if in_detail is not None and t.text in self.detail_names:
                     edits.append((t.start, t.start, f"{self.target}::{in_detail}::"))
                     if explicit:
@@ -970,6 +1003,15 @@ class FileXform:
             return None
         return ids[-1], mtypes[0]
 
+    def collect_lane_tmpl_funcs(self, items, types):
+        for it in items:
+            if it.kind == "ns":
+                self.collect_lane_tmpl_funcs(it.children, types)
+            elif it.kind in ("func", "decl") and it.body is not None:
+                if self.toks[self.p.sig(it.start, it.paren)[0]].text == "template" \
+                        and self.uses_mplex(it.start, it.body[1] + 1, types):
+                    self.lane_tmpl_funcs.add(it.name)
+
     def collect_nondeducible(self, items, types):
         """Functions that need the lane count but cannot deduce it from their arguments."""
         for it in items:
@@ -1004,6 +1046,7 @@ class FileXform:
         types = set(self.mplex_types) | self.registry["types"]
         self.collect_globals(self.items, types)
         self.collect_nondeducible(self.items, types)
+        self.collect_lane_tmpl_funcs(self.items, types)
         # names of the anonymous namespaces and of file-scope functions (e.g. from a spliced .icc):
         # both go to the detail namespace
         for it in self.items:

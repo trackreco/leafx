@@ -25,6 +25,24 @@
 #include "RecoTracker/MkFitCore/src/PlaneSteps.h"
 #endif
 
+// Trees with the track covariance in curvilinear coordinates (trackreco/cmssw curv-v2p2; run-test.sh defines
+// LEAFX_TEST_CURV from PlaneSteps.h): the plane propagation and the plane Kalman operations take and give a 5x5
+// curvilinear covariance (MPlex5S, the transport Jacobian MPlex55), the R and Z propagation and the CCS updates keep
+// MPlexLS, and kalmanUpdatePlane is gone. The plane functions then read In::err5 and write Out::err5.
+#ifdef LEAFX_TEST_CURV
+#define PLANE_ERR err5
+template <int N>
+using PlaneJac = mkfit::portable::MPlex55<N>;
+template <int N>
+using PlaneErr = mkfit::portable::MPlex5S<N>;
+#else
+#define PLANE_ERR err
+template <int N>
+using PlaneJac = mkfit::portable::MPlexLL<N>;
+template <int N>
+using PlaneErr = mkfit::portable::MPlexLS<N>;
+#endif
+
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -47,10 +65,16 @@ struct In {
   P::MPlexHV<N> pnt, nrm, dir;  // a plane: point, normal, direction in the plane
   P::MPlexHS<N> mserr;         // a hit
   P::MPlexHV<N> mspar;
+#ifdef LEAFX_TEST_CURV
+  P::MPlex5S<N> err5;  // err in curvilinear coordinates, for the plane functions
+#endif
 
   template <int M>
   void lane_from(const In<M>& b, int n) {
     copy(b.err, n, err);
+#ifdef LEAFX_TEST_CURV
+    copy(b.err5, n, err5);
+#endif
     copy(b.par, n, par);
     copy(b.chg, n, chg);
     copy(b.rad, n, rad);
@@ -89,9 +113,15 @@ struct Out {
   P::MPlexLV<N> par;
   P::MPlexQI<N> fail, chg;
   P::MPlexQF<N> chi2, x1, x2;
+#ifdef LEAFX_TEST_CURV
+  P::MPlex5S<N> err5;  // the plane functions' covariance
+#endif
 
   void zero(const P::MPlexQI<N>& in_chg) {
     err.setVal(0.f);
+#ifdef LEAFX_TEST_CURV
+    err5.setVal(0.f);
+#endif
     par.setVal(0.f);
     fail.setVal(0);
     chg = in_chg;
@@ -102,6 +132,9 @@ struct Out {
   template <int M>
   void lane_to(Out<M>& b, int n) const {
     copy(err, b.err, n);
+#ifdef LEAFX_TEST_CURV
+    copy(err5, b.err5, n);
+#endif
     copy(par, b.par, n);
     copy(fail, b.fail, n);
     copy(chg, b.chg, n);
@@ -156,6 +189,12 @@ struct Cmp {
         for (int j = 0; j <= i; ++j)
           cmp(a.err.constAt(n, i, j), b.err.constAt(n, i, j),
               std::sqrt(std::abs(double(a.err.constAt(n, i, i)) * a.err.constAt(n, j, j))), trk_cov);
+#ifdef LEAFX_TEST_CURV
+      for (int i = 0; i < 5; ++i)
+        for (int j = 0; j <= i; ++j)
+          cmp(a.err5.constAt(n, i, j), b.err5.constAt(n, i, j),
+              std::sqrt(std::abs(double(a.err5.constAt(n, i, i)) * a.err5.constAt(n, j, j))), trk_cov);
+#endif
       rel(a.chi2.constAt(n, 0, 0), b.chi2.constAt(n, 0, 0));
       rel(a.x1.constAt(n, 0, 0), b.x1.constAt(n, 0, 0));
       rel(a.x2.constAt(n, 0, 0), b.x2.constAt(n, 0, 0));
@@ -208,6 +247,24 @@ struct Gen {
       in.err(n, 4, 0) = 0.2f * std::sqrt(d[4] * d[0]);
       in.err(n, 4, 3) = 0.3f * std::sqrt(d[4] * d[3]);
       in.err(n, 5, 2) = 0.2f * std::sqrt(d[5] * d[2]);
+#ifdef LEAFX_TEST_CURV
+      {
+        // the same covariance in curvilinear coordinates, J C J^T (TrackState::jacobianCCSToCurvilinear), in double
+        const double q = in.chg(n, 0, 0), sP = std::sin(phi), cP = std::cos(phi), sT = std::sin(theta),
+                     cT = std::cos(theta);
+        double J[5][6] = {};
+        J[0][3] = q * sT, J[0][5] = q * cT / pt, J[1][5] = -1., J[2][4] = 1.;
+        J[3][0] = -sP, J[3][1] = cP, J[4][0] = -cP * cT, J[4][1] = -sP * cT, J[4][2] = sT;
+        for (int i = 0; i < 5; ++i)
+          for (int j = 0; j <= i; ++j) {
+            double sum = 0.;
+            for (int k = 0; k < 6; ++k)
+              for (int l = 0; l < 6; ++l)
+                sum += J[i][k] * double(in.err(n, k, l)) * J[j][l];
+            in.err5(n, i, j) = float(sum);
+          }
+      }
+#endif
       // target r (barrel) or z (forward)
       in.rad(n, 0, 0) = forward ? z + (eta > 0 ? 1.f : -1.f) * u(5.f, 120.f) : u(3.f, 110.f);
       // a plane through a point on the straight line, tilted in (r, z); a direction in it
@@ -373,7 +430,7 @@ struct Steps<false, N> {
 template <bool LIB, int N>
 void v2p2_kalman(bool solve, const In<N>& in, Out<N>& o, int np, const PropagationFlags& pf) {
   constexpr float acc_scale2 = 4.f;
-  P::MPlexLS<N> propErr;
+  PlaneErr<N> propErr;
   P::MPlexLV<N> propPar;
   o.chg = in.chg;
 #ifdef LEAFX_TEST_PLANE_STEPS
@@ -397,10 +454,10 @@ void v2p2_kalman(bool solve, const In<N>& in, Out<N>& o, int np, const Propagati
       sPerp.fArray[n] = s.fArray[n] * t.sinT.fArray[n];
     STEP(path_from_perp, tr, t, sPerp, s);
   }
-  P::MPlexLL<N> J;
+  PlaneJac<N> J;
   J.setVal(0.f);
   STEP(jacobian, tr, t, propPar, f, s, J);
-  STEP(transport_cov, J, in.err, propErr);
+  STEP(transport_cov, J, in.PLANE_ERR, propErr);
   if (pf.apply_material) {
     typename S::MaterialAt m;
     STEP(material_grid, *pf.tracker_info, propPar, nullptr, np, m);
@@ -408,7 +465,7 @@ void v2p2_kalman(bool solve, const In<N>& in, Out<N>& o, int np, const Propagati
     STEP(apply_material, m, in.nrm, propErr, propPar, np);
   }
   o.fail.setVal(0);
-  STEP(finish, tr, in.err, o.fail, propPar, propErr);
+  STEP(finish, tr, in.PLANE_ERR, o.fail, propPar, propErr);
   const typename S::TrackRef pred{propPar, o.chg, np};
   P::MPlexQF<N> bFld;
   STEP(local_field, pred, false, bFld);
@@ -423,7 +480,7 @@ void v2p2_kalman(bool solve, const In<N>& in, Out<N>& o, int np, const Propagati
   STEP(chi2_scaled, L, M, R, acc_scale2, o.x1);
   typename S::LocalUpd U;
   STEP(update, L, R, U);
-  STEP(to_global, U, L, pl, o.chg, bFld, o.par, o.err);
+  STEP(to_global, U, L, pl, o.chg, bFld, o.par, o.PLANE_ERR);
 #else
   if (solve) {
     CALL(propagateHelixToPlaneMPlex, in.err, in.par, in.chg, in.pnt, in.nrm, nullptr, propErr, propPar, o.fail, np, pf);
@@ -455,7 +512,7 @@ void run(Fn f, const In<N>& in, Out<N>& o, int np, const PropagationFlags& pf) {
       break;
     case F_Plane:
 #ifdef LEAFX_TEST_PLANE_STEPS
-      CALL(propagateHelixToPlaneMPlex, in.err, in.par, in.chg, in.pnt, in.nrm, o.err, o.par, o.fail, np, pf);
+      CALL(propagateHelixToPlaneMPlex, in.PLANE_ERR, in.par, in.chg, in.pnt, in.nrm, o.PLANE_ERR, o.par, o.fail, np, pf);
 #else
       CALL(propagateHelixToPlaneMPlex, in.err, in.par, in.chg, in.pnt, in.nrm, nullptr, o.err, o.par, o.fail, np, pf);
 #endif
@@ -476,20 +533,22 @@ void run(Fn f, const In<N>& in, Out<N>& o, int np, const PropagationFlags& pf) {
       CALL(kalmanComputeChi2Endcap, in.err, in.par, in.chg, in.mserr, in.mspar, o.chi2, np);
       break;
     case F_KUpdPlane:
+#ifndef LEAFX_TEST_CURV  // gone with the CCS plane steps
       CALL(kalmanUpdatePlane, in.err, in.par, in.chg, in.mserr, in.mspar, in.nrm, in.dir, in.pnt, o.err, o.par, np);
+#endif
       break;
     case F_V2p2Solve:
     case F_V2p2Given:
       v2p2_kalman<LIB, N>(f == F_V2p2Solve, in, o, np, pf);
       break;
     case F_KPropChi2Plane:
-      CALL(kalmanPropagateAndComputeChi2Plane, in.err, in.par, in.chg, in.mserr, in.mspar, in.nrm, in.dir, in.pnt,
-           o.chi2, o.par, o.fail, np, pf, true);
+      CALL(kalmanPropagateAndComputeChi2Plane, in.PLANE_ERR, in.par, in.chg, in.mserr, in.mspar, in.nrm, in.dir,
+           in.pnt, o.chi2, o.par, o.fail, np, pf, true);
       break;
     case F_KOpPlaneLocal:
 #ifdef LEAFX_TEST_PLANE_STEPS
-      CALL(kalmanOperationPlaneLocal, kfo, in.err, in.par, in.chg, in.mserr, in.mspar, in.nrm, in.dir, in.pnt, o.err,
-           o.par, o.chi2, np, nullptr, nullptr, true);
+      CALL(kalmanOperationPlaneLocal, kfo, in.PLANE_ERR, in.par, in.chg, in.mserr, in.mspar, in.nrm, in.dir, in.pnt,
+           o.PLANE_ERR, o.par, o.chi2, np, nullptr, nullptr, true);
 #else
       CALL(kalmanOperationPlaneLocal, kfo, in.err, in.par, in.chg, in.mserr, in.mspar, in.nrm, in.dir, in.pnt, o.err,
            o.par, o.chi2, np, nullptr, nullptr, true, &o.x1, &o.x2, 4.0f);
@@ -561,6 +620,13 @@ int main(int argc, char* argv[]) {
     else if (arg.rfind("dump=", 0) == 0)
       dump_file = arg.substr(5);
   }
+#ifdef LEAFX_TEST_CURV
+  if (!dump_file.empty()) {
+    fprintf(stderr, "dump=: the GPU test's format has no curvilinear covariance\n");
+    return 2;
+  }
+  printf("the plane functions with the covariance in curvilinear coordinates\n");
+#endif
   FILE* dump = dump_file.empty() ? nullptr : fopen(dump_file.c_str(), "wb");
 
   TrackerInfo ti;
@@ -592,6 +658,12 @@ int main(int argc, char* argv[]) {
 
   int status = 0;
   for (int f = 0; f < F_Count; ++f) {
+#ifdef LEAFX_TEST_CURV
+    if (f == F_KUpdPlane) {
+      printf("%s: not in this tree\n", fn_name[f]);
+      continue;
+    }
+#endif
     Gen gen(12345 + f);
     Cmp c8, c1, c18;
     long n_failed = 0;
