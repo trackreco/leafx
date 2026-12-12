@@ -77,7 +77,8 @@ includes = ["PropagationMPlex.h"]
 [[file]]
 src = "RecoTracker/MkFitCore/src/PropagationMPlexPlane.cc"
 out = "PropagationMPlexPlane.h"
-includes = ["PropagationMPlex.h", "PlaneSteps.h"]
+# MiniPropagators.h: the plane propagation of trackreco/cmssw#208 takes the closed-form helix from the mini-propagators
+includes = ["PropagationMPlex.h", "PlaneSteps.h", "MiniPropagators.h"]
 
 [[file]]
 src = "RecoTracker/MkFitCore/src/KalmanUtilsMPlex.h"

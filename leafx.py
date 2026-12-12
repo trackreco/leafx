@@ -374,9 +374,20 @@ class Parser:
     NOT_NAMES = {"__attribute__", "alignas", "decltype", "noexcept", "sizeof", "alignof", "defined",
                  "static_assert", "return", "if", "for", "while", "switch"}
 
+    def _skip_attributes(self, idxs):
+        """idxs without `__attribute__((...))` groups, e.g. MkFitCore's `__attribute__((flatten)) void f(...)`."""
+        out, k = [], 0
+        while k < len(idxs):
+            if self.t[idxs[k]].text == "__attribute__" and k + 1 < len(idxs) and self.t[idxs[k + 1]].text == "(":
+                k = idxs.index(self.match[idxs[k + 1]]) + 1
+                continue
+            out.append(idxs[k])
+            k += 1
+        return out
+
     def _function_head(self, a, b):
         """If tokens [a, b) are a function head, return its name and the index of its '('."""
-        idxs = self._skip_template_headers(self.sig(a, b))
+        idxs = self._skip_attributes(self._skip_template_headers(self.sig(a, b)))
         if not idxs:
             return None
         if self.t[idxs[0]].text in ("using", "typedef", "return", "static_assert"):
@@ -590,6 +601,15 @@ class FileXform:
                     as_value.add(T_.text)
         tset = types - local
         T = self.toks
+        # namespaces a templated type can be qualified with, X::Type: the mapped ones (their last name, as in
+        # mini_propagators::InitialStatePlex) and aliases declared in the span (namespace mp = mini_propagators;)
+        ns_quals = set()
+        for src_ns, dst_ns in self.cfg.get("namespace_map", {"mkfit": ""}).items():
+            ns_quals.update(x.split("::")[-1] for x in (src_ns, dst_ns) if x)
+        for n, k in enumerate(sig):
+            if T[k].text == "namespace" and n + 2 < len(sig) and T[sig[n + 2]].text == "=" \
+                    and T[sig[n + 1]].kind == "id":
+                ns_quals.add(T[sig[n + 1]].text)
         skip_until = -1
         for n, k in enumerate(sig):
             if k < skip_until or k in protected:
@@ -644,10 +664,13 @@ class FileXform:
             if t.text == self.lane_const and not qualified_before:
                 edits.append((t.start, t.end, self.lane))
                 continue
-            if t.text in tset and not qualified_before:
+            ns_qualified = qualified_before and prev.text == "::" and n >= 2 and T[sig[n - 2]].kind == "id" \
+                and T[sig[n - 2]].text in ns_quals
+            if t.text in tset and (not qualified_before or ns_qualified):
                 if nxt is not None and nxt.text == "<":
                     continue
-                qual = f"{self.target}::{in_detail}::" if (in_detail is not None and t.text in self.detail_names) else ""
+                qual = f"{self.target}::{in_detail}::" if (not ns_qualified and in_detail is not None
+                                                          and t.text in self.detail_names) else ""
                 edits.append((t.start, t.end, f"{qual}{t.text}<{self.lane}>"))
                 continue
             # a detail constant used as a value, e.g. a template argument `f<kTable>(...)`; not its own declarator,
@@ -857,10 +880,19 @@ class FileXform:
                     out.append(f"{tmpl}{words[0]} {words[1]};\n")
                     continue
                 if "constexpr" in words and not any(w in types for w in words):
-                    # namespace-scope constexpr scalars are usable in device code as they are
+                    # namespace-scope constexpr scalars are usable in device code as they are; a constexpr array (a
+                    # table, e.g. a sparsity pattern given as a template argument) goes to device memory in the device
+                    # compilation pass
                     e = []
                     self.rewrite_span(it.start, it.end, types, None, in_detail, e, "constexpr")
-                    out.append(f"// leafx: {self.src_rel}:{self.line(it.start)}\n{self.render(it.start, it.end, e)}\n")
+                    head = words[:words.index("=")] if "=" in words else words
+                    dc = ""
+                    if "[" in head:
+                        dc = self.cfg.get("device_const", "MKFIT_DEVICE_CONST") + " "
+                        self.report.note(self.src_rel, self.line(it.start),
+                                         f"constant table {head[head.index('[') - 1]}: {dc.strip()}")
+                    out.append(f"// leafx: {self.src_rel}:{self.line(it.start)}\n{dc}"
+                               f"{self.render(it.start, it.end, e)}\n")
                     continue
                 g = self.global_matriplex(it, types)
                 if g:
