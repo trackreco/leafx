@@ -218,6 +218,20 @@ too. The tree has no standalone build of its own: `CORE_SRC=1` compiles the MkFi
 
 Logs: `mkfit-results/gpu-portable/2026-12-11/curv/leafx-*.log`.
 
+**The device copy compiled with nvcc, on `v2p2-bench-trace`** (2026-12-12; trackreco/cmssw `ab6e33a5187`, #208's head
+plus a duplicate-cleaner fix outside MkFitCore; CUDA 13.3 in cmssw-el9, RTX 4070). Compiling marrow's GPU prototype
+(`proto-search/`) against the device copy found three cases the generator did not handle, fixed in `99ddee7`: a type
+templated on the lane count qualified by a function-local namespace alias (`mp::InitialStatePlex`), namespace-scope
+constexpr tables given as template arguments (`kNZCurvProp` and two more: host variables in the copy), and member
+functions after one that starts with `__attribute__((flatten))` (left without `MKFIT_HOST_DEVICE`, so device code
+calling `copyIn` compiled to empty kernels with only a warning). After the fixes:
+- `strict`: **0 differing floats** in all 32 comparisons, as on `4bd6e691612`.
+- The copies of #197 differ by one include line; #52637's device copy gains the annotations it lacked for the same
+  attribute, nothing else.
+- The prototype's GPU test matches its host run, which matches the trace (marrow `3d5ac13`).
+
+Logs: `mkfit-results/gpu-portable/2026-12-12/gpu-search-208/`.
+
 **The same test on trackreco/cmssw #194** (2026-10-30; branch `mkfinder-v2p2-final-1` at `7c9310afce7`, on #190's
 `e6a98435710`; black on Fedora 44, gcc 16.2.1, glibc 2.43; `MKFIT_BUILD` a gcc 16 standalone build whose leaf
 sources equal #194's; 15,145 tracks, `NBATCH` 2000). Against #189 rebased on #190 the generated copies differ in one
